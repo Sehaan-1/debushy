@@ -92,7 +92,7 @@ def storages() -> dict[str, dict]:
     """Storage type -> its operations, from every provider module."""
     found = {"local": LOCAL}
     for module_name in CLOUD_STORAGE_MODULES:
-        found.update(import_module(module_name).STORAGES)
+        found.update(getattr(import_module(module_name), "STORAGES", {}))
     return found
 
 

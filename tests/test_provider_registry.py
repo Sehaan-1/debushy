@@ -92,12 +92,31 @@ def test_the_local_orchestrator_registers_the_declared_actions():
         assert actions.resolve(name)
 
 
+def test_only_provider_airflow_modules_import_airflow():
+    violations = []
+    for path in (PACKAGE / "provider").rglob("*.py"):
+        if path.name == "airflow.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                modules = [node.module]
+            else:
+                continue
+            if any(module.split(".")[0] == "airflow" for module in modules):
+                violations.append(f"{path.relative_to(PACKAGE)}:{node.lineno}")
+    assert not violations, violations
+
+
 def test_the_airflow_modules_come_from_the_providers():
     assert provider.airflow_modules() == (
         "debussy.provider.cloud.gcp.airflow",
         "debussy.provider.cloud.aws.airflow",
         "debussy.provider.cloud.azure.airflow",
         "debussy.provider.transfer.sftp.airflow",
+        "debussy.provider.platform.actian.airflow",
     )
 
 

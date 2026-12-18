@@ -88,6 +88,8 @@ Each item has its migration step. The [migration guide](https://github.com/debus
 
 ### Changed
 
+- The Actian warehouse now reads Airflow connections in its dedicated Airflow module (#188).
+
 - **Reverse ETL to a database and to storage share the query and export phrase builders.** The query still replaces the logical date's partition. For `reverse_etl_warehouse_to_storage`, the Airflow group `DataWarehouseReverseEtlToStoragePhrase` is now `DataWarehouseReverseEtlToTempToStoragePhrase`. Earlier runs appear under the old group and task IDs. Update references to those IDs if you use them. The database destination keeps its existing IDs.
 
 - **Docstrings follow the Google convention in `ruff`** (`D` rules; missing docstrings are not required, and `D205` and `D415`, a one-line summary with a final period, apply to `core` and `cli` so far): the closing quotes of a multi-line docstring go on their own line. Only whitespace and a final period changed; `EngineSettings` moved to `debussy.core.config.environment.settings` (still importable from `debussy.core.config.environment`).

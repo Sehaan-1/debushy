@@ -82,32 +82,12 @@ def settings(connection_id: str | None) -> dict:
     try:
         return resolve_connection(connection_id)
     except ValueError:
-        airflow = _airflow_connection(connection_id)
-        if airflow is None:
+        from debussy.provider.platform.actian import airflow
+
+        values = airflow.connection_settings(connection_id)
+        if values is None:
             raise
-        return airflow
-
-
-def _airflow_connection(conn_id: str) -> dict | None:
-    try:
-        from airflow.sdk import BaseHook
-    except ImportError:
-        return None
-    try:
-        conn = BaseHook.get_connection(conn_id)
-    except Exception:
-        return None
-    values = {
-        "host": conn.host,
-        "port": conn.port,
-        "user": conn.login,
-        "password": conn.password,
-        "database": conn.schema,
-    }
-    values = {k: v for k, v in values.items() if v not in (None, "")}
-    for key, value in (conn.extra_dejson or {}).items():
-        values.setdefault(key, value)
-    return values
+        return values
 
 
 def open_connection(connection_id: str | None):

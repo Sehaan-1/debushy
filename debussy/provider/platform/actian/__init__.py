@@ -41,3 +41,6 @@ WAREHOUSE_LOAD_SCHEMES = {"actian": ("gs", "s3", "abfss")}
 #: Warehouses that are a service of their own -> the default id of their
 #: connection (``warehouse.connection_id``), asked by ``debussy init``.
 WAREHOUSE_CONNECTIONS = {"actian": "actian_warehouse"}
+
+#: The provider module that reads Airflow connections.
+AIRFLOW = "debussy.provider.platform.actian.airflow"
