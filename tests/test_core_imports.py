@@ -1,16 +1,14 @@
 """Everything but the Airflow orchestrator must import without Airflow, a cloud SDK
 or dbt.
 
-Airflow-specific code lives in ``debussy.orchestrator.airflow`` and in the
-Airflow side of each provider (``debussy.provider.<name>.airflow``); the local
-orchestrator
-(``debussy.orchestrator.local``) and the CLI must import without it. Motifs
-describe their work with the orchestrator-neutral task contract
-(``debussy.core.contracts.tasks``), so they import without Airflow; only the reverse ETL
-compositions still build Airflow objects directly. Every other module has to
-import with Airflow and the Google Cloud libraries blocked, even when they are
-installed: the base install has neither. Modules that call Google Cloud import
-its client libraries inside the functions that need them.
+Airflow-specific code lives in debussy.orchestrator.airflow and in the Airflow
+side of each provider (debussy.provider.<name>.airflow). The local orchestrator
+(debussy.orchestrator.local), CLI and shipped pipelines import without Airflow.
+Motifs describe their work with the orchestrator-neutral task contract
+(debussy.core.contracts.tasks). Every other module has to import with Airflow
+and the Google Cloud libraries blocked, even when they are installed: the base
+install has neither. Modules that call Google Cloud import its client libraries
+inside the functions that need them.
 """
 
 import subprocess
@@ -19,24 +17,16 @@ from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "debussy"
 
-# Modules that need Airflow: the Airflow orchestrator, and the compositions that
-# still build Airflow objects directly.
+# Modules that need Airflow: the Airflow orchestrator and its provider adapters.
 AIRFLOW_ONLY_DIR = PACKAGE_ROOT / "orchestrator" / "airflow"
-AIRFLOW_ONLY_MODULES = {
-    PACKAGE_ROOT / "pipeline/reverse_etl/composition/bigquery_to_rdbms.py",
-    PACKAGE_ROOT / "pipeline/reverse_etl/composition/bigquery_to_storage.py",
-}
-
 
 # The Airflow side of each provider: debussy/provider/<name>/airflow.py.
 PROVIDER_DIR = PACKAGE_ROOT / "provider"
 
 
 def _is_airflow_only(path: Path) -> bool:
-    return (
-        AIRFLOW_ONLY_DIR in path.parents
-        or path in AIRFLOW_ONLY_MODULES
-        or (PROVIDER_DIR in path.parents and path.name == "airflow.py")
+    return AIRFLOW_ONLY_DIR in path.parents or (
+        PROVIDER_DIR in path.parents and path.name == "airflow.py"
     )
 
 
@@ -69,7 +59,7 @@ def test_core_modules_import_without_airflow_or_google_cloud():
         "import importlib, sys\n"
         "# Namespace package .pth files may load google.* at startup.\n"
         "before = set(sys.modules)\n"
-        "# `import airflow...` and `import google...` raise ImportError.\n"
+        "# Imports of airflow and google raise ImportError.\n"
         "sys.modules['airflow'] = sys.modules['google'] = None\n"
         f"for name in {modules!r}:\n"
         "    importlib.import_module(name)\n"

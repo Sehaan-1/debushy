@@ -14,6 +14,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from debussy import provider
 from debussy.cli.environment import (
     ENVIRONMENT_FILE_VARIABLE,
     environment_file_given,
@@ -39,7 +40,6 @@ from debussy.orchestrator.local import (
     run_plan,
     validate_plan,
 )
-from debussy.provider.cloud import nocloud
 from debussy.provider.routing import warehouse as warehouses
 
 
@@ -297,11 +297,13 @@ def cmd_run(args, out) -> int:
     storage_root, warehouse = args.storage_root, args.warehouse
     if args.local:
         storage_root = storage_root or local_storage()
-        warehouse = warehouse or nocloud.default_warehouse_path()
+        warehouse = warehouse or provider.local().default_warehouse_path()
     if storage_root:
-        os.environ[nocloud.STORAGE_ROOT_VARIABLE] = str(Path(storage_root).resolve())
+        os.environ[provider.local().STORAGE_ROOT_VARIABLE] = str(
+            Path(storage_root).resolve()
+        )
     if warehouse:
-        os.environ[nocloud.WAREHOUSE_VARIABLE] = str(Path(warehouse).resolve())
+        os.environ[provider.local().WAREHOUSE_VARIABLE] = str(Path(warehouse).resolve())
     plans = build_plans(args.pipeline, args.env, args.movement)
     # Before any task writes a file: without a warehouse, the run uses DuckDB
     # and, unless one is set, the local storage folder.

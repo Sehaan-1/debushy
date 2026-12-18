@@ -21,7 +21,9 @@ PROVIDER_IMPORT = re.compile(
 NEUTRAL = ["provider/routing", "provider/connections"]
 
 
-@pytest.mark.parametrize("folder", ["core", "orchestrator", "pipeline", *NEUTRAL])
+@pytest.mark.parametrize(
+    "folder", ["core", "orchestrator", "pipeline", "cli", *NEUTRAL]
+)
 def test_no_provider_package_is_imported(folder):
     offenders = [
         str(path.relative_to(PACKAGE))
