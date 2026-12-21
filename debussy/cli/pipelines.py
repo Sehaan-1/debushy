@@ -28,6 +28,7 @@ from debussy.core.config.loading import (
     load_yaml_pipeline,
     python_pipeline,
 )
+from debussy.core.contracts.actions.dbt import RUN as DBT_RUN
 from debussy.core.contracts.tasks import RunContext
 from debussy.core.contracts.workflow import build_workflow
 from debussy.core.local import local_runs, local_storage
@@ -35,11 +36,13 @@ from debussy.orchestrator.local import (
     LocalWorkflowService,
     Plan,
     PlanNotRunnable,
+    Problem,
     RunResult,
     TaskState,
     run_plan,
     validate_plan,
 )
+from debussy.pipeline.data_transformation.validate import dbt_problems
 from debussy.provider.routing import warehouse as warehouses
 
 
@@ -190,17 +193,37 @@ def render_plan(plan: Plan) -> str:
 
 
 def cmd_validate(args, out) -> int:
+    """Check the pipeline's structure, and say what runs only on Airflow.
+
+    A structural problem (a dbt project or profiles file out of place, the
+    wrong warehouse, no ``dbt``) fails the command: it would fail the run or
+    vanish from Airflow, which logs and skips a DAG that does not build. A
+    task the local orchestrator has no implementation for is not a defect of
+    the pipeline, so it is reported and the command still passes.
+    """
     code = EXIT_OK
     for plan in build_plans(args.pipeline, args.env, args.movement):
-        problems = validate_plan(plan)
-        if problems:
-            print(
-                f"{plan.dag_id}: {len(problems)} problem(s), it cannot run locally:",
-                file=out,
-            )
-            for problem in problems:
+        structural = [
+            Problem(task.id, message)
+            for task in plan.tasks.values()
+            if task.spec.is_named_action and task.spec.action == DBT_RUN
+            for message in dbt_problems(task.spec.params)
+        ]
+        local = validate_plan(plan)
+        if structural:
+            print(f"{plan.dag_id}: {len(structural)} problem(s)", file=out)
+            for problem in structural:
                 print(f"  {problem}", file=out)
             code = EXIT_FAILED
+            continue
+        if local:
+            print(
+                f"{plan.dag_id}: valid, {len(plan.tasks)} task(s); "
+                f"{len(local)} run on Airflow only",
+                file=out,
+            )
+            for problem in local:
+                print(f"  {problem}", file=out)
             continue
         print(
             f"{plan.dag_id}: valid, {len(plan.tasks)} tasks can run locally", file=out
