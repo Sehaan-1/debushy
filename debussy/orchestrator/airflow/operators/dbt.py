@@ -130,6 +130,17 @@ class DbtRunOperator(BaseOperator):
 
 
 class DebussyDbtRunOperator(DbtRunOperator):
+    """Run ``dbt run`` with the connection's keyfile in its profiles file.
+
+    ``connection_id`` is injected into the copy of ``profiles.yml`` only when
+    ``profiles_dir`` says which file to copy: without ``profiles_dir`` the
+    connection would be silently ignored and dbt would read ``~/.dbt`` on the
+    worker, so the combination fails while Airflow parses the DAG. A
+    connection without a ``keyfile_dict``, a profile without ``outputs`` or
+    JSON that does not parse fail with the connection or the key named, never
+    with a bare ``KeyError`` or ``TypeError``.
+    """
+
     file_name = Path("profiles.yml")
     # The folder is private to this user (see _private_directory).
     tmp_folder_template = "/tmp/{project_name}_dbt/"  # noqa: S108
@@ -142,6 +153,14 @@ class DebussyDbtRunOperator(DbtRunOperator):
         target=None,
         **kwargs,
     ):
+        if connection_id and not profiles_dir:
+            raise AirflowException(
+                f"connection_id={connection_id!r} needs profiles_dir: Debussy "
+                "injects the connection's keyfile into the profiles file, and "
+                "without profiles_dir dbt would read ~/.dbt on the worker "
+                "instead. Set profiles_dir, or drop connection_id to use "
+                "dbt's own profiles."
+            )
         self.project_name = project_name
         super().__init__(profiles_dir=profiles_dir, target=target, **kwargs)
         self._profiles_dir = Path(profiles_dir) if profiles_dir else None
@@ -160,24 +179,77 @@ class DebussyDbtRunOperator(DbtRunOperator):
         new_dict = self.shallow_stringfy_dict(context)
         return new_dict
 
-    def fill_bigquery_credentials(self, yaml_content: dict):
+    def _keyfile_json(self, conn) -> dict:
+        """The connection's service account JSON, or the reason it has none."""
+        # Google provider 10+ stores the key without the prefix.
+        keyfile = conn.extra_dejson.get("keyfile_dict") or conn.extra_dejson.get(
+            "extra__google_cloud_platform__keyfile_dict"
+        )
+        if isinstance(keyfile, dict):
+            return keyfile
+        if isinstance(keyfile, str) and keyfile:
+            try:
+                parsed = json.loads(keyfile)
+            except json.JSONDecodeError as error:
+                raise AirflowException(
+                    f"the keyfile_dict of connection {self.connection_id!r} is "
+                    f"not valid JSON: {error}"
+                ) from error
+            if isinstance(parsed, dict):
+                return parsed
+            raise AirflowException(
+                f"the keyfile_dict of connection {self.connection_id!r} must "
+                "be a JSON object"
+            )
+        raise AirflowException(
+            f"connection {self.connection_id!r} has no keyfile_dict: set it to "
+            "the BigQuery service account JSON of this connection"
+        )
+
+    def fill_bigquery_credentials(self, yaml_content: dict) -> None:
+        """Put the connection's keyfile into every target that reads one.
+
+        Only a target with ``method: service-account-json`` takes it; the
+        other methods read their own credentials. Anything malformed in the
+        profiles file fails with the profile or target named.
+        """
         if not self.connection_id:
             return
-
-        for key, value in yaml_content.items():
-            if key == "config":
+        if not isinstance(yaml_content, dict):
+            raise AirflowException("the dbt profiles file is not a mapping of profiles")
+        injected = False
+        conn = None
+        for profile_name, profile in yaml_content.items():
+            if profile_name == "config":
                 continue
-            outputs: dict = value["outputs"]
-            for target in outputs.values():
-                if target["method"].lower() == "service-account-json":
-                    conn = BaseHook.get_connection(self.connection_id)
-                    # Google provider 10+ stores the key without the prefix.
-                    keyfile_extra = conn.extra_dejson.get(
-                        "keyfile_dict"
-                    ) or conn.extra_dejson.get(
-                        "extra__google_cloud_platform__keyfile_dict"
+            outputs = profile.get("outputs") if isinstance(profile, dict) else None
+            if not isinstance(outputs, dict):
+                raise AirflowException(
+                    f"the dbt profiles file: {profile_name!r} is not a profile "
+                    "with an outputs mapping"
+                )
+            for target_name, target in outputs.items():
+                if not isinstance(target, dict):
+                    raise AirflowException(
+                        f"the dbt profiles file: the target {target_name!r} of "
+                        f"profile {profile_name!r} is not a mapping"
                     )
-                    target["keyfile_json"] = json.loads(keyfile_extra)
+                method = target.get("method")
+                if (
+                    not isinstance(method, str)
+                    or method.lower() != "service-account-json"
+                ):
+                    continue
+                if conn is None:
+                    conn = BaseHook.get_connection(self.connection_id)
+                target["keyfile_json"] = self._keyfile_json(conn)
+                injected = True
+        if not injected:
+            self.log.info(
+                "connection %s: no target with method service-account-json; "
+                "the profiles file is used as written",
+                self.connection_id,
+            )
 
     def read_profiles_file(self, path: Path):
         with open(path) as handle:
