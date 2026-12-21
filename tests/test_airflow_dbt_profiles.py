@@ -1,9 +1,18 @@
-"""The dbt operator keeps the credentials in its profiles file private."""
+"""The dbt operator: a private profiles file, and the connection's keyfile.
 
+The credentials path of every dbt run: the copy of ``profiles.yml`` stays
+private (below), and the operator injects the Airflow connection's service
+account into it, failing with the connection or the key named instead of a
+bare ``KeyError`` or ``TypeError``.
+"""
+
+import json
 import os
 import stat
+from types import SimpleNamespace
 
 import pytest
+from yaml import safe_load
 
 pytest.importorskip("airflow")
 
@@ -91,3 +100,209 @@ def test_the_copy_is_removed_when_dbt_ends(operator, monkeypatch, fails):
 
     assert seen == [True]
     assert not (operator.base_path / "profiles.yml").exists()
+
+
+# ---------------------------------------------------------------------------
+# The keyfile the operator injects from the Airflow connection
+# ---------------------------------------------------------------------------
+
+PROFILES_SA = (
+    "sakila:\n"
+    "  target: dev\n"
+    "  outputs:\n"
+    "    dev:\n"
+    "      method: service-account-json\n"
+    "      project: my-project\n"
+    "    ci:\n"
+    "      method: oauth\n"
+)
+
+
+def connected_operator(tmp_path, monkeypatch, profiles=PROFILES_SA):
+    profiles_dir = tmp_path / "project"
+    profiles_dir.mkdir()
+    (profiles_dir / "profiles.yml").write_text(profiles)
+    monkeypatch.setattr(
+        DebussyDbtRunOperator,
+        "tmp_folder_template",
+        str(tmp_path / "work" / "{project_name}_dbt") + "/",
+    )
+    return DebussyDbtRunOperator(
+        task_id="dbt_run",
+        project_name="sakila",
+        connection_id="gcp",
+        profiles_dir=str(profiles_dir),
+    )
+
+
+def mock_connection(monkeypatch, extra_dejson):
+    """The operator's ``BaseHook``, with one connection, and the ids asked for."""
+    seen = []
+
+    def get_connection(connection_id):
+        seen.append(connection_id)
+        return SimpleNamespace(extra_dejson=extra_dejson)
+
+    monkeypatch.setattr(dbt, "BaseHook", SimpleNamespace(get_connection=get_connection))
+    return seen
+
+
+def test_the_keyfile_is_injected_into_service_account_targets_only(
+    monkeypatch, tmp_path
+):
+    operator = connected_operator(tmp_path, monkeypatch)
+    seen = mock_connection(
+        monkeypatch, {"keyfile_dict": json.dumps({"type": "service_account"})}
+    )
+
+    content = safe_load(PROFILES_SA)
+    operator.fill_bigquery_credentials(content)
+
+    outputs = content["sakila"]["outputs"]
+    assert outputs["dev"]["keyfile_json"] == {"type": "service_account"}
+    assert "keyfile_json" not in outputs["ci"]
+    assert seen == ["gcp"]
+
+
+@pytest.mark.parametrize(
+    "key", ["keyfile_dict", "extra__google_cloud_platform__keyfile_dict"]
+)
+def test_the_keyfile_is_read_from_either_connection_spelling(
+    monkeypatch, tmp_path, key
+):
+    operator = connected_operator(tmp_path, monkeypatch)
+    mock_connection(monkeypatch, {key: json.dumps({"type": "service_account"})})
+
+    content = safe_load(PROFILES_SA)
+    operator.fill_bigquery_credentials(content)
+
+    assert content["sakila"]["outputs"]["dev"]["keyfile_json"] == {
+        "type": "service_account"
+    }
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, {"keyfile_dict": None}, {"project": "my-project"}]
+)
+def test_a_connection_without_a_keyfile_names_the_connection(
+    monkeypatch, tmp_path, extra
+):
+    operator = connected_operator(tmp_path, monkeypatch)
+    mock_connection(monkeypatch, extra)
+
+    with pytest.raises(AirflowException, match="connection 'gcp' has no keyfile_dict"):
+        operator.fill_bigquery_credentials(safe_load(PROFILES_SA))
+
+
+def test_a_keyfile_that_is_not_json_names_the_connection(monkeypatch, tmp_path):
+    operator = connected_operator(tmp_path, monkeypatch)
+    mock_connection(monkeypatch, {"keyfile_dict": "{oops"})
+
+    with pytest.raises(
+        AirflowException, match="keyfile_dict of connection 'gcp' is not valid JSON"
+    ):
+        operator.fill_bigquery_credentials(safe_load(PROFILES_SA))
+
+
+def test_a_keyfile_that_is_not_an_object_is_refused(monkeypatch, tmp_path):
+    operator = connected_operator(tmp_path, monkeypatch)
+    mock_connection(monkeypatch, {"keyfile_dict": '"not an object"'})
+
+    with pytest.raises(
+        AirflowException, match="keyfile_dict of connection 'gcp' must be a JSON object"
+    ):
+        operator.fill_bigquery_credentials(safe_load(PROFILES_SA))
+
+
+def test_a_keyfile_that_is_already_an_object_is_used(monkeypatch, tmp_path):
+    operator = connected_operator(tmp_path, monkeypatch)
+    mock_connection(monkeypatch, {"keyfile_dict": {"type": "service_account"}})
+
+    content = safe_load(PROFILES_SA)
+    operator.fill_bigquery_credentials(content)
+
+    assert content["sakila"]["outputs"]["dev"]["keyfile_json"] == {
+        "type": "service_account"
+    }
+
+
+@pytest.mark.parametrize(
+    ("content", "key"),
+    [
+        ({"stray": "not a profile"}, "stray"),
+        ({"stray": {"target": "dev"}}, "stray"),
+        ({"sakila": None}, "sakila"),
+    ],
+)
+def test_a_profile_without_outputs_names_the_key(monkeypatch, tmp_path, content, key):
+    operator = connected_operator(tmp_path, monkeypatch)
+    mock_connection(monkeypatch, {"keyfile_dict": "{}"})
+
+    with pytest.raises(AirflowException, match=f"{key}.*outputs"):
+        operator.fill_bigquery_credentials(content)
+
+
+def test_a_profiles_file_that_is_not_a_mapping_is_refused(monkeypatch, tmp_path):
+    operator = connected_operator(tmp_path, monkeypatch)
+    mock_connection(monkeypatch, {"keyfile_dict": "{}"})
+
+    with pytest.raises(AirflowException, match="not a mapping of profiles"):
+        operator.fill_bigquery_credentials(["sakila"])
+
+
+def test_a_target_that_is_not_a_mapping_names_it(monkeypatch, tmp_path):
+    operator = connected_operator(tmp_path, monkeypatch)
+    mock_connection(monkeypatch, {"keyfile_dict": "{}"})
+
+    with pytest.raises(
+        AirflowException, match="target 'dev' of profile 'sakila' is not a mapping"
+    ):
+        operator.fill_bigquery_credentials({"sakila": {"outputs": {"dev": "nope"}}})
+
+
+def test_a_target_without_a_method_is_left_alone(monkeypatch, tmp_path):
+    operator = connected_operator(tmp_path, monkeypatch)
+    mock_connection(monkeypatch, {"keyfile_dict": "{}"})
+
+    content = {"sakila": {"outputs": {"dev": {"project": "my-project"}}}}
+    operator.fill_bigquery_credentials(content)
+
+    assert "keyfile_json" not in content["sakila"]["outputs"]["dev"]
+
+
+def test_no_target_needs_the_connection_and_it_is_logged(monkeypatch, tmp_path, capsys):
+    operator = connected_operator(tmp_path, monkeypatch, profiles=PROFILES)
+    mock_connection(monkeypatch, {})
+
+    operator.fill_bigquery_credentials(safe_load(PROFILES))
+
+    # The operator's log goes to stdout, like an Airflow task log.
+    assert "no target with method service-account-json" in capsys.readouterr().out
+
+
+def test_connection_id_without_profiles_dir_fails_when_the_dag_builds():
+    with pytest.raises(
+        AirflowException, match="connection_id='gcp' needs profiles_dir"
+    ):
+        DebussyDbtRunOperator(
+            task_id="dbt_run", project_name="sakila", connection_id="gcp"
+        )
+
+
+def test_without_connection_id_profiles_dir_is_optional():
+    DebussyDbtRunOperator(task_id="dbt_run", project_name="sakila", connection_id=None)
+
+
+def test_the_profiles_copy_holds_the_injected_keyfile(monkeypatch, tmp_path):
+    operator = connected_operator(tmp_path, monkeypatch)
+    mock_connection(
+        monkeypatch,
+        {"keyfile_dict": json.dumps({"type": "service_account", "project_id": "p"})},
+    )
+
+    operator.update_profiles()
+
+    written = safe_load((operator.base_path / "profiles.yml").read_text())
+    outputs = written["sakila"]["outputs"]
+    assert outputs["dev"]["keyfile_json"]["project_id"] == "p"
+    assert "keyfile_json" not in outputs["ci"]
