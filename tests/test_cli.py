@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -32,6 +33,9 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DEBUSSY__PROJECT", "p")
     monkeypatch.delenv("DEBUSSY__DAGS_FOLDER", raising=False)
+    # The warehouse a validate reads comes from the pipeline's environment,
+    # not from a test that loaded one earlier.
+    monkeypatch.delenv("DEBUSSY__WAREHOUSE", raising=False)
 
 
 def test_validate_a_pipeline_that_runs_locally():
@@ -122,10 +126,13 @@ def test_yaml_pipelines():
     assert "[warehouse.load]" in out
 
 
-def test_yaml_pipeline_with_actions_missing_locally():
+def test_a_dbt_pipeline_validates_for_airflow(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/dbt")
+
     code, out = run_cli("validate", DBT_EXAMPLE, "--root", str(REPO_ROOT))
-    assert code == 1
-    assert "sakila_transformation: 1 problem(s)" in out
+    assert code == 0
+    assert "sakila_transformation: valid, " in out
+    assert "run on Airflow only" in out
     assert "no local implementation of action 'dbt.run'" in out
 
     code, out = run_cli("plan", DBT_EXAMPLE, "--root", str(REPO_ROOT))
@@ -135,6 +142,49 @@ def test_yaml_pipeline_with_actions_missing_locally():
     code, out = run_cli("run", DBT_EXAMPLE, "--root", str(REPO_ROOT), "-q")
     assert code == 1
     assert "cannot run 'sakila_transformation'" in out
+
+
+def test_validate_names_a_missing_dbt_project(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/dbt")
+    profiles = tmp_path / "dbt_profiles"
+    profiles.mkdir()
+    (profiles / "profiles.yml").write_text(
+        "bigquery_warehouse:\n"
+        "  target: dev\n"
+        "  outputs:\n"
+        "    dev:\n"
+        "      method: oauth\n"
+    )
+    pipeline = tmp_path / "dbt_broken.yaml"
+    pipeline.write_text(
+        "composition_type: dbt_transformation\n"
+        "name: dbt_broken\n"
+        "pipeline:\n"
+        "  id: dbt_broken\n"
+        "movements:\n"
+        "  - name: m\n"
+        "    dbt_run_parameters:\n"
+        "      dir: ./no_such_dbt_project\n"
+        f"      profiles_dir: {profiles}\n"
+    )
+
+    code, out = run_cli(
+        "validate", str(pipeline), "--env", str(REPO_ROOT / "examples/environment.yaml")
+    )
+
+    assert code == 1
+    assert "dbt_broken: 1 problem(s)" in out
+    assert "no dbt_project.yml in ./no_such_dbt_project" in out
+
+
+def test_validate_says_when_dbt_is_not_installed(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+
+    code, out = run_cli("validate", DBT_EXAMPLE, "--root", str(REPO_ROOT))
+
+    assert code == 1
+    assert "sakila_transformation: 1 problem(s)" in out
+    assert "'dbt' is not installed" in out
 
 
 def _write_dbt_pipeline(name: str, flag: str) -> Path:

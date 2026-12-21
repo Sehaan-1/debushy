@@ -193,7 +193,11 @@ def make_parser() -> argparse.ArgumentParser:
     )
 
     validate = commands.add_parser(
-        "validate", help="check that the pipeline loads and can run locally"
+        "validate",
+        help=(
+            "check that the pipeline loads and is valid, and which tasks "
+            "run only on Airflow"
+        ),
     )
     _add_pipeline_arguments(validate)
 
