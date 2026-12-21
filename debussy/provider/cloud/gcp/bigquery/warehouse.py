@@ -98,7 +98,14 @@ def time_partitioning(partitioning: dict | None) -> BigQueryTimePartitioning | N
     )
 
 
-def _table_resource(action: str, params: dict) -> dict:
+def _table_resource(params: dict) -> dict:
+    """The REST table resource the params describe.
+
+    Both a create and an update send BigQuery's own ``timePartitioning`` of
+    the neutral ``partitioning``: a table resource has no ``partitioning``
+    field, and a partitioning that BigQuery cannot apply fails the request
+    instead of being dropped.
+    """
     external = params.get("external")
     if external:
         prefix = external["source_uri_prefix"]
@@ -112,15 +119,7 @@ def _table_resource(action: str, params: dict) -> dict:
         options["sourceFormat"] = source_format
         options["sourceUris"] = [f"{prefix}/*.{source_format.lower()}"]
         return {"type": "EXTERNAL", "externalDataConfiguration": options}
-    columns = params.get("columns") or []
-    if action == warehouse.UPDATE_TABLE:
-        # The resource Debussy has always sent to update a table: its schema
-        # and its partitioning.
-        return {
-            "schema": {"fields": columns},
-            "partitioning": params.get("partitioning"),
-        }
-    resource = {"schema": {"fields": columns}}
+    resource = {"schema": {"fields": params.get("columns") or []}}
     partitioning = time_partitioning(params.get("partitioning"))
     if partitioning:
         resource["timePartitioning"] = partitioning.to_dict()
@@ -194,7 +193,7 @@ def bigquery_request(action: str, params: dict) -> tuple[str, dict]:
             "project_id": project_id,
             "dataset_id": dataset_id,
             "table_id": table_id,
-            "table_resource": _table_resource(action, params),
+            "table_resource": _table_resource(params),
             **connection,
         }
         if action == warehouse.CREATE_TABLE:

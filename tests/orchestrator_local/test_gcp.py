@@ -149,6 +149,24 @@ def test_update_table(bigquery):
     assert table.description == "x"
 
 
+def test_update_table_sends_the_rest_time_partitioning(bigquery):
+    from debussy.provider.cloud.gcp.bigquery.warehouse import update_table
+
+    table_id = update_table(
+        table="p.d.t",
+        columns=[{"name": "a", "type": "STRING"}],
+        partitioning={"type": "DAY", "field": "ts", "expiration_ms": None},
+        connection_id="c",
+    )
+
+    table, fields = bigquery[0].updated[0]
+    assert table_id == "p.d.t"
+    assert fields == ["schema", "timePartitioning"]
+    # The local client drops the null expiration, as it does for a create.
+    assert table._properties["timePartitioning"] == {"type": "DAY", "field": "ts"}
+    assert "partitioning" not in table._properties
+
+
 class FakeOperation:
     def __init__(self, value=None, error=None):
         self.value, self.error = value, error
