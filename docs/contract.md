@@ -115,6 +115,7 @@ Each of these still works, with a `DebussyDeprecationWarning`, and stops working
 | `source_type`, `source_name`, `source_connection`, `secret_manager_uri` | `source: {type, name, connection}` |
 | a top-level `description` | `pipeline.description` |
 | `data_partitioning.gcs_partition_schema` | `data_partitioning.storage_partition_schema` |
+| `dbt_run_parameters.models` | `dbt_run_parameters.select` |
 | the `gcp_conn_id` argument of the reverse ETL storage motifs | `storage_conn_id` |
 | `dag_parameters=` in Python | `pipeline=ConfigPipeline(...)` |
 

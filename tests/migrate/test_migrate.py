@@ -137,6 +137,34 @@ def migrate_text(text: str, setup=None) -> Migrated:
     return migrate_pipeline(Path("/p/pipe.yaml"), text, setup, Path("/p"))
 
 
+def test_dbt_run_parameters_models_becomes_select():
+    migrated = migrate_text(
+        "composition_type: dbt_transformation\n"
+        "name: x\n"
+        "transformation_parameters:\n"
+        "  - name: m\n"
+        "    dbt_run_parameters:\n"
+        "      dir: ./dbt\n"
+        "      models: my_model\n"
+    )
+    assert "      select: my_model" in migrated.new
+    assert any("models -> select" in change for change in migrated.changes)
+
+
+def test_dbt_run_parameters_data_and_schema_are_left_by_hand():
+    migrated = migrate_text(
+        "composition_type: dbt_transformation\n"
+        "name: x\n"
+        "transformation_parameters:\n"
+        "  - name: m\n"
+        "    dbt_run_parameters:\n"
+        "      dir: ./dbt\n"
+        "      data: true\n"
+    )
+    assert "      data: true" in migrated.new
+    assert any("dbt_run_parameters.data" in note for note in migrated.manual)
+
+
 def test_template_names_change_only_inside_jinja():
     text = (
         "query: SELECT execution_date, '{{ execution_date }}' AS d\n"

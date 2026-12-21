@@ -462,6 +462,45 @@ def _old_type(text: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _dbt_run_parameters(lines: list[str], migrated: Migrated) -> None:
+    """Rewrite the keys of ``dbt_run_parameters`` for the flags of ``dbt run``.
+
+    ``models`` is now ``select``. ``data`` and ``schema`` are left as they are
+    with a note: they were ``dbt test`` flags that dbt 1.0 removed, so a
+    pipeline that sets them fails when it loads until they are deleted.
+    """
+    parent = None  # indent of the dbt_run_parameters key
+    child = None  # indent of its first key
+    for index, line in enumerate(lines):
+        match = KEY.match(line)
+        if match is None:
+            continue
+        indent = len(match.group(1))
+        key, rest = match.group(2), match.group(3)
+        if key == "dbt_run_parameters":
+            parent, child = (indent, None) if not rest.strip() else (None, None)
+            continue
+        if parent is None:
+            continue
+        if indent <= parent:
+            parent = child = None
+            continue
+        if child is None:
+            child = indent
+        if indent != child:  # deeper, inside a nested mapping such as vars
+            continue
+        if key == "models":
+            lines[index] = _rename_key(line, "select")
+            migrated.changes.append("dbt_run_parameters.models -> select")
+        elif key in ("data", "schema"):
+            note = (
+                f"dbt_run_parameters.{key}: delete it: `dbt run` has no --{key} "
+                "flag (a dbt test flag that dbt 1.0 removed)"
+            )
+            if note not in migrated.manual:
+                migrated.manual.append(note)
+
+
 def migrate_pipeline(
     path: Path, text: str, setup: dict | None, dags_folder: Path | None
 ) -> Migrated:
@@ -489,6 +528,7 @@ def migrate_pipeline(
         if match and match.group(2) == "gcs_partition_schema":
             lines[index] = _rename_key(line, "storage_partition_schema")
             migrated.changes.append("gcs_partition_schema -> storage_partition_schema")
+    _dbt_run_parameters(lines, migrated)
     if old_type in ("reverse_etl_bigquery_to_mysql", "reverse_etl_bigquery_to_rdbms"):
         for index, line in enumerate(lines):
             match = re.match(
