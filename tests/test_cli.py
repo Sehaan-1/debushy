@@ -137,6 +137,47 @@ def test_yaml_pipeline_with_actions_missing_locally():
     assert "cannot run 'sakila_transformation'" in out
 
 
+def _write_dbt_pipeline(name: str, flag: str) -> Path:
+    pipeline = Path(f"{name}.yaml")
+    pipeline.write_text(
+        "composition_type: dbt_transformation\n"
+        f"name: {name}\n"
+        "pipeline:\n"
+        f"  id: {name}\n"
+        "transformation_parameters:\n"
+        "  - name: sakila\n"
+        "    dbt_run_parameters:\n"
+        "      dir: ./sakila_dbt\n"
+        f"      {flag}\n"
+    )
+    return pipeline
+
+
+def _plan_dbt(pipeline: Path):
+    return run_cli(
+        "plan", str(pipeline), "--env", str(REPO_ROOT / "examples/environment.yaml")
+    )
+
+
+def test_dbt_run_parameters_data_fails_to_load(capsys):
+    pipeline = _write_dbt_pipeline("dbt_data", "data: true")
+
+    code, _ = _plan_dbt(pipeline)
+
+    assert code == 2
+    assert "dbt_run_parameters.data" in capsys.readouterr().err
+
+
+def test_dbt_run_parameters_models_loads_with_a_warning(capsys):
+    pipeline = _write_dbt_pipeline("dbt_models", "models: my_model")
+
+    code, out = _plan_dbt(pipeline)
+
+    assert code == 0
+    assert "Cannot run locally" in out
+    assert "rename it to select" in capsys.readouterr().err
+
+
 def test_load_errors_exit_with_2(capsys, tmp_path):
     assert run_cli("plan", "missing.yaml")[0] == 2
     assert "No such file: missing.yaml" in capsys.readouterr().err

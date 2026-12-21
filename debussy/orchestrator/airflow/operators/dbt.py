@@ -11,12 +11,19 @@ from airflow.sdk.exceptions import AirflowException
 from yaml import safe_dump
 from yaml_env_var_parser import load as yaml_load
 
+from debussy.core.deprecation import deprecated
+
 
 class DbtRunOperator(BaseOperator):
     """Run ``dbt run`` in a subprocess.
 
     Replaces the operator from the airflow-dbt package (unmaintained, does not
-    run on Airflow 3), keeping its arguments.
+    run on Airflow 3), keeping its arguments, but builds only the flags the
+    ``dbt run`` command accepts: ``models`` is the old name of ``select``
+    (accepted with a deprecation warning until Debussy 3.0), and ``data`` and
+    ``schema`` are refused while the DAG builds, with the reason. An invalid
+    flag set fails here, while Airflow parses the DAG, instead of failing the
+    task with dbt's "No such option".
     """
 
     ui_color = "#d6522a"
@@ -40,7 +47,27 @@ class DbtRunOperator(BaseOperator):
         output_encoding="utf-8",
         **kwargs,
     ):
+        unsupported = [
+            name for name, enabled in (("data", data), ("schema", schema)) if enabled
+        ]
+        if unsupported:
+            names = " and ".join(unsupported)
+            raise AirflowException(
+                f"dbt.run: {names} cannot be passed to `dbt run`: they were "
+                "`dbt test` flags that dbt 1.0 removed. Remove them; select "
+                "what dbt runs with `select`."
+            )
+        if models is not None and select is not None:
+            raise AirflowException(
+                "dbt.run: set select, not models and select: models is its old name"
+            )
         super().__init__(**kwargs)
+        if models is not None:
+            deprecated(
+                "DbtRunOperator.models is deprecated: rename it to select. "
+                "It works until Debussy 3.0."
+            )
+            select, models = models, None
         self.profiles_dir = profiles_dir
         self.target = target
         self.dir = dir
@@ -66,20 +93,14 @@ class DbtRunOperator(BaseOperator):
             ("--profiles-dir", self.profiles_dir),
             ("--target", self.target),
             ("--vars", json.dumps(self.vars) if self.vars is not None else None),
-            ("--models", self.models),
             ("--exclude", self.exclude),
             ("--select", self.select),
         ]
         for flag, value in options:
             if value is not None:
                 cmd.extend([flag, value])
-        for flag, enabled in (
-            ("--data", self.data),
-            ("--schema", self.schema),
-            ("--full-refresh", self.full_refresh),
-        ):
-            if enabled:
-                cmd.append(flag)
+        if self.full_refresh:
+            cmd.append("--full-refresh")
         return cmd
 
     def execute(self, context):
