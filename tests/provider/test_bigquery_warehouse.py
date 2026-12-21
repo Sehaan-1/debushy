@@ -49,6 +49,38 @@ def test_external_table():
     assert params["gcp_conn_id"] == "google_cloud_default"
 
 
+def test_update_table():
+    action, params = bigquery_request(
+        "warehouse.update_table",
+        {
+            "table": "p.d.t",
+            "columns": COLUMNS,
+            "partitioning": {"type": "DAY", "field": "ts", "expiration_ms": None},
+            "connection_id": "c",
+        },
+    )
+    assert action == "bigquery.update_table"
+    assert params == {
+        "project_id": "p",
+        "dataset_id": "d",
+        "table_id": "t",
+        # The REST field of the neutral partitioning, like a create sends:
+        # a table resource has no "partitioning" field.
+        "table_resource": {
+            "schema": {"fields": COLUMNS},
+            "timePartitioning": {"type": "DAY", "expirationMs": None, "field": "ts"},
+        },
+        "gcp_conn_id": "c",
+    }
+
+
+def test_update_table_without_partitioning():
+    _, params = bigquery_request(
+        "warehouse.update_table", {"table": "p.d.t", "columns": COLUMNS}
+    )
+    assert params["table_resource"] == {"schema": {"fields": COLUMNS}}
+
+
 def test_load():
     action, params = bigquery_request(
         "warehouse.load",
