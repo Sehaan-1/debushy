@@ -7,7 +7,10 @@ import re
 import shutil
 import signal
 import subprocess
+from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from airflow.sdk import BaseHook, BaseOperator
 from airflow.sdk.exceptions import AirflowException
@@ -33,6 +36,45 @@ def _safe_name(name: str) -> str:
     return safe
 
 
+def _jsonable(value: Any) -> Any:
+    """A context value as JSON: the natives keep their type.
+
+    ``--vars`` is JSON and dbt macros read the values, so a dict stays a
+    dict and an int stays an int — ``var('n')`` must give ``3``, not
+    ``"3"``. A datetime becomes the string it has always been, and any
+    other object — a task instance, a DAG run — becomes its string, as
+    dbt has no type for it.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, datetime):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return [_jsonable(item) for item in sorted(value, key=str)]
+    return str(value)
+
+
+def _run_vars(
+    user_vars: dict[str, Any] | None, context: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The vars dbt runs with: the context's, with the pipeline's on top.
+
+    The pipeline's vars win: they are the ones its author wrote — a
+    ``vars: {ds: ...}`` in the pipeline must not be shadowed by the run's
+    date — and they keep their JSON types untouched. The context's values
+    are made JSON-safe by ``_jsonable``. The result has every context
+    key, with the pipeline's value where the pipeline set one.
+    """
+    merged = {str(key): _jsonable(value) for key, value in context.items()}
+    if user_vars is None:
+        return merged
+    return {**merged, **user_vars}
+
+
 class DbtRunOperator(BaseOperator):
     """Run ``dbt run`` in a subprocess.
 
@@ -46,7 +88,9 @@ class DbtRunOperator(BaseOperator):
     """
 
     ui_color = "#d6522a"
-    template_fields = ("vars",)
+    #: Airflow renders these before the command runs: ``vars`` and the
+    #: selection flags, so the standard macros (``{{ ds }}``) work in any.
+    template_fields = ("vars", "select", "exclude")
 
     def __init__(
         self,
@@ -219,16 +263,6 @@ class DebussyDbtRunOperator(DbtRunOperator):
             parts.append(_safe_name(str(value)))
         return self.project_path.joinpath(*parts)
 
-    def shallow_stringfy_dict(self, dict_: dict):
-        new_dict = {}
-        for key, value in dict_.items():
-            new_dict[key] = str(value)
-        return new_dict
-
-    def stringfy_context(self, context):
-        new_dict = self.shallow_stringfy_dict(context)
-        return new_dict
-
     def _keyfile_json(self, conn) -> dict:
         """The connection's service account JSON, or the reason it has none."""
         # Google provider 10+ stores the key without the prefix.
@@ -398,11 +432,7 @@ class DebussyDbtRunOperator(DbtRunOperator):
             if self._profiles_dir:
                 self.update_profiles()
             self.config_dbt_path_env_vars()
-            new_context = self.stringfy_context(context)
-            if self.vars is None:
-                self.vars = new_context
-            else:
-                self.vars.update(new_context)
+            self.vars = _run_vars(self.vars, context)
             super().execute(context)
         finally:
             self._remove_run_folder()
