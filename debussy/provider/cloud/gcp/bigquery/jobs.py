@@ -4,8 +4,9 @@ Nothing here depends on an orchestrator: motifs use these to describe BigQuery j
 and each orchestrator submits them its own way.
 """
 
-import re
 from typing import TYPE_CHECKING, Union
+
+from debussy.core.contracts.actions import warehouse as actions
 
 if TYPE_CHECKING:
     from google.cloud.bigquery.external_config import HivePartitioningOptions
@@ -13,6 +14,12 @@ if TYPE_CHECKING:
 
 class TableReference:
     """The REST ``TableReference`` of BigQuery.
+
+    The name is the contract's ``<catalog>.<schema>.<table>`` — the
+    project, dataset and table — parsed by ``split_table``, so a name
+    that is not qualified fails with the contract's ValueError on every
+    path (load, query, extract), not with an AttributeError on a missed
+    regex match.
 
     NOTE: might exist an implementation for this in the google.cloud.bigquery sdk, i could not find it
     https://cloud.google.com/bigquery/docs/reference/rest/v2/TableReference
@@ -23,14 +30,9 @@ class TableReference:
     }
     """
 
-    def __init__(self, table_uri):
-        regexp_str = r"^(?P<project_id>[^.]*)\.(?P<dataset_id>[^.]*)\.(?P<table_id>.*)$"
-        reference_regexp = re.compile(regexp_str)
-        match = re.match(reference_regexp, table_uri)
+    def __init__(self, table_uri: str):
         self.table_uri = table_uri
-        self.project_id = match.group("project_id")
-        self.dataset_id = match.group("dataset_id")
-        self.table_id = match.group("table_id")
+        self.project_id, self.dataset_id, self.table_id = actions.split_table(table_uri)
 
     def to_dict(self):
         ret = {

@@ -148,6 +148,24 @@ def test_errors():
         bigquery_request("warehouse.update_table", {"table": "d.t"})
 
 
+def test_load_query_and_extract_need_a_qualified_table():
+    """The job paths say what they were given, not AttributeError on None."""
+    with pytest.raises(ValueError, match="<catalog>.<schema>.<table>"):
+        bigquery_request(
+            "warehouse.load",
+            {"table": "d.t", "source_uris": ["gs://b/t/*.parquet"]},
+        )
+    with pytest.raises(ValueError, match="<catalog>.<schema>.<table>"):
+        bigquery_request(
+            "warehouse.query", {"sql": "SELECT 1", "destination_table": "d.t"}
+        )
+    with pytest.raises(ValueError, match="<catalog>.<schema>.<table>"):
+        bigquery_request(
+            "warehouse.extract",
+            {"table": "typo", "destination_uris": ["gs://b/t.csv"]},
+        )
+
+
 def test_query_into_a_partition():
     _, params = bigquery_request(
         "warehouse.query",
