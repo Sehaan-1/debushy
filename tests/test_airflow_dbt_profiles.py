@@ -82,11 +82,13 @@ def test_a_linked_folder_is_refused(operator, tmp_path):
 
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_the_copy_is_removed_when_dbt_ends(operator, monkeypatch, fails):
+def test_the_run_folder_is_removed_when_dbt_ends(operator, monkeypatch, fails):
     seen = []
 
     def run(self, context):
-        seen.append((operator.base_path / "profiles.yml").exists())
+        seen.append(
+            self.base_path.exists() and (self.base_path / "profiles.yml").exists()
+        )
         if fails:
             raise AirflowException("dbt command failed")
 
@@ -94,12 +96,96 @@ def test_the_copy_is_removed_when_dbt_ends(operator, monkeypatch, fails):
 
     if fails:
         with pytest.raises(AirflowException, match="dbt command failed"):
-            operator.execute({})
+            operator.execute(context())
     else:
-        operator.execute({})
+        operator.execute(context())
 
     assert seen == [True]
-    assert not (operator.base_path / "profiles.yml").exists()
+    # The whole folder, not only the copy: a per-run folder left behind
+    # would fill /tmp with every run.
+    assert not operator.base_path.exists()
+
+
+# ---------------------------------------------------------------------------
+# One folder per task instance: nothing shared, nothing outside the template
+# ---------------------------------------------------------------------------
+
+
+def context(
+    dag_id="sakila_transformation",
+    run_id="manual__2026-12-22T00:00:00+00:00",
+):
+    """The parts of an execute context the run's folder is built from."""
+    return {
+        "task_instance": SimpleNamespace(
+            dag_id=dag_id,
+            task_id="TransformationMovement.WarehouseTransformationPhrase.dbt_run",
+            run_id=run_id,
+        )
+    }
+
+
+def test_the_run_folder_belongs_to_one_task_instance(monkeypatch, tmp_path):
+    """Pipelines sharing a movement name never share a folder."""
+    first = connected_operator(tmp_path, monkeypatch)
+    second = connected_operator(tmp_path, monkeypatch)
+    mock_connection(
+        monkeypatch, {"keyfile_dict": json.dumps({"type": "service_account"})}
+    )
+    seen = []
+
+    def run(self, context):
+        seen.append((self.base_path, (self.base_path / "profiles.yml").exists()))
+
+    monkeypatch.setattr(dbt.DbtRunOperator, "execute", run)
+
+    first.execute(context(dag_id="one", run_id="run-a"))
+    first.execute(context(dag_id="one", run_id="run-b"))
+    second.execute(context(dag_id="two", run_id="run-a"))
+
+    paths = [path for path, _ in seen]
+    assert len(set(paths)) == 3
+    assert all(copied for _, copied in seen)
+    assert all(path.is_relative_to(tmp_path / "work") for path in paths)
+    # Removed with the task, so a run cannot leave its credentials in /tmp.
+    assert not any(path.exists() for path in paths)
+
+
+@pytest.mark.parametrize("project_name", ["../../escape5x", "a/b/c", ".."])
+def test_a_project_name_cannot_leave_the_template_folder(
+    monkeypatch, tmp_path, project_name
+):
+    profiles = tmp_path / "project"
+    profiles.mkdir()
+    (profiles / "profiles.yml").write_text(PROFILES)
+    monkeypatch.setattr(
+        DebussyDbtRunOperator,
+        "tmp_folder_template",
+        str(tmp_path / "work" / "{project_name}_dbt") + "/",
+    )
+    operator = DebussyDbtRunOperator(
+        task_id="dbt_run",
+        project_name=project_name,
+        connection_id=None,
+        profiles_dir=str(profiles),
+    )
+    monkeypatch.setattr(dbt.DbtRunOperator, "execute", lambda self, context: None)
+
+    operator.execute(context())
+
+    assert operator.base_path.is_relative_to(tmp_path / "work")
+    assert ".." not in operator.base_path.relative_to(tmp_path / "work").parts
+    # The name the escape would have created, outside the template folder.
+    assert not (tmp_path.parent / "escape5x_dbt").exists()
+
+
+def test_execute_without_a_task_instance_says_what_the_folder_needs(
+    operator, monkeypatch
+):
+    monkeypatch.setattr(dbt.DbtRunOperator, "execute", lambda self, context: None)
+
+    with pytest.raises(AirflowException, match="task instance"):
+        operator.execute({})
 
 
 # ---------------------------------------------------------------------------
@@ -120,7 +206,7 @@ PROFILES_SA = (
 
 def connected_operator(tmp_path, monkeypatch, profiles=PROFILES_SA):
     profiles_dir = tmp_path / "project"
-    profiles_dir.mkdir()
+    profiles_dir.mkdir(exist_ok=True)
     (profiles_dir / "profiles.yml").write_text(profiles)
     monkeypatch.setattr(
         DebussyDbtRunOperator,

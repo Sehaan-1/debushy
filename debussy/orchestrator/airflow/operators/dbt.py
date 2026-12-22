@@ -1,7 +1,10 @@
 """dbt operators for Airflow."""
 
+import hashlib
 import json
 import os
+import re
+import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -12,6 +15,22 @@ from yaml import safe_dump
 from yaml_env_var_parser import load as yaml_load
 
 from debussy.core.deprecation import deprecated
+
+
+def _safe_name(name: str) -> str:
+    """A path piece that stays inside its folder, whatever it is given.
+
+    A movement's name comes from the pipeline YAML and can hold ``/`` or
+    ``..``, which would leave ``/tmp``; a name longer than the piece is
+    cut with a digest of the whole, so two names cannot collide after the
+    cut.
+    """
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name))
+    if safe in ("", ".", ".."):
+        return "_"
+    if len(safe) > 120:
+        safe = f"{safe[:111]}_{hashlib.sha256(safe.encode()).hexdigest()[:8]}"
+    return safe
 
 
 class DbtRunOperator(BaseOperator):
@@ -142,7 +161,8 @@ class DebussyDbtRunOperator(DbtRunOperator):
     """
 
     file_name = Path("profiles.yml")
-    # The folder is private to this user (see _private_directory).
+    # Each task instance gets its own folder below it (see _run_directory),
+    # private to this user (see _private_directory).
     tmp_folder_template = "/tmp/{project_name}_dbt/"  # noqa: S108
 
     def __init__(
@@ -165,9 +185,39 @@ class DebussyDbtRunOperator(DbtRunOperator):
         super().__init__(profiles_dir=profiles_dir, target=target, **kwargs)
         self._profiles_dir = Path(profiles_dir) if profiles_dir else None
         self.connection_id = connection_id
-        self.base_path = Path(
-            self.tmp_folder_template.format(project_name=self.project_name)
+        # Until execute() points it at the run's own folder below.
+        self.base_path = self.project_path
+
+    @property
+    def project_path(self) -> Path:
+        """The template folder, with a project name that cannot leave it."""
+        return Path(
+            self.tmp_folder_template.format(project_name=_safe_name(self.project_name))
         )
+
+    def _run_directory(self, context) -> Path:
+        """This execution's own folder, under the template folder.
+
+        The dag id, task id and run id make it unique across pipelines,
+        runs and task instances that share the movement's name, and each
+        part is sanitized so no name can leave the template folder.
+        """
+        task_instance = context.get("task_instance") or context.get("ti")
+        if task_instance is None:
+            raise AirflowException(
+                "dbt.run: the context has no task instance: the credentials "
+                "folder needs the dag id, task id and run id of this run"
+            )
+        parts = []
+        for name in ("dag_id", "task_id", "run_id"):
+            value = getattr(task_instance, name, None)
+            if not value:
+                raise AirflowException(
+                    f"dbt.run: the task instance has no {name}: the credentials "
+                    "folder needs the dag id, task id and run id of this run"
+                )
+            parts.append(_safe_name(str(value)))
+        return self.project_path.joinpath(*parts)
 
     def shallow_stringfy_dict(self, dict_: dict):
         new_dict = {}
@@ -256,20 +306,44 @@ class DebussyDbtRunOperator(DbtRunOperator):
             content = yaml_load(handle)
         return content
 
+    def _levels(self, path: Path) -> list[Path]:
+        """``path`` and its levels down from the template folder, root first."""
+        try:
+            relative = path.relative_to(self.project_path)
+        except ValueError as error:
+            raise AirflowException(
+                f"{path} is not under the folder of {self.project_name!r} "
+                f"({self.project_path})"
+            ) from error
+        levels = [self.project_path]
+        for part in relative.parts:
+            levels.append(levels[-1] / part)
+        return levels
+
     def _private_directory(self, path: Path) -> None:
         """Create ``path`` so that only this user can open it.
 
-        The profiles file holds credentials, and the path is predictable and
-        in a shared folder, so a directory that is a link or belongs to
-        another user is refused.
+        The profiles file holds credentials, and the folder is predictable
+        and in a shared folder, so every level from the template folder
+        down is created one at a time (``parents=True`` would give the
+        levels in between the default mode) and a level that is a link or
+        belongs to another user is refused.
         """
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if path.is_symlink() or path.lstat().st_uid != os.getuid():
-            raise AirflowException(
-                f"{path} is not a directory of this user: remove it, or set "
-                "tmp_folder_template to another folder"
-            )
-        path.chmod(0o700)
+        levels = self._levels(path)
+        # The template folder may need its parents: that folder choice is
+        # the template's own, as mkdir(parents=True) always did.
+        levels[0].mkdir(mode=0o700, parents=True, exist_ok=True)
+        for level in levels[1:]:
+            # One level at a time: parents=True would give the levels in
+            # between the default mode.
+            level.mkdir(mode=0o700, exist_ok=True)
+        for level in levels:
+            if level.is_symlink() or level.lstat().st_uid != os.getuid():
+                raise AirflowException(
+                    f"{level} is not a directory of this user: remove it, or set "
+                    "tmp_folder_template to another folder"
+                )
+            level.chmod(0o700)
 
     def create_profiles_file(self, path: Path, content: dict):
         self._private_directory(path.parent)
@@ -300,18 +374,35 @@ class DebussyDbtRunOperator(DbtRunOperator):
         # so this is not done automatic and this env var should be read on dbt_project.yaml
         os.environ["DBT_PACKAGES_INSTALL_PATH"] = str(packages_path)
 
-    def execute(self, context):
-        if self._profiles_dir:
-            self.update_profiles()
-        self.config_dbt_path_env_vars()
-        new_context = self.stringfy_context(context)
-        if self.vars is None:
-            self.vars = new_context
-        else:
-            self.vars.update(new_context)
+    def _remove_run_folder(self) -> None:
+        """The run's folder holds credentials and dbt's files: remove it.
+
+        A cleanup that fails must not replace the task's own error, so it
+        only logs; a folder of another user is never removed.
+        """
         try:
+            if not self.base_path.is_dir():
+                return
+            if self.base_path.lstat().st_uid != os.getuid():
+                self.log.warning(
+                    "not removing %s: it belongs to another user", self.base_path
+                )
+                return
+            shutil.rmtree(self.base_path)
+        except OSError as error:
+            self.log.warning("could not remove %s: %s", self.base_path, error)
+
+    def execute(self, context):
+        self.base_path = self._run_directory(context)
+        try:
+            if self._profiles_dir:
+                self.update_profiles()
+            self.config_dbt_path_env_vars()
+            new_context = self.stringfy_context(context)
+            if self.vars is None:
+                self.vars = new_context
+            else:
+                self.vars.update(new_context)
             super().execute(context)
         finally:
-            if self._profiles_dir:
-                # The copy holds credentials: do not leave it behind.
-                (self.base_path / self.file_name).unlink(missing_ok=True)
+            self._remove_run_folder()
