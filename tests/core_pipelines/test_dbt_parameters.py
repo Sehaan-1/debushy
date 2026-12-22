@@ -74,3 +74,12 @@ def test_the_task_describes_a_run_with_the_accepted_flags_only(dbt_motif):
     assert spec.params["project_name"] == "sakila"
     assert spec.params["connection_id"] == "warehouse_connection"
     assert not {"models", "data", "schema"} & set(spec.params)
+
+
+def test_the_task_templates_its_vars_and_selection(dbt_motif):
+    parameters = DbtParameters(dir="./dbt", select="{{ ds }}")
+    motif = DbtRunMotif(dbt_run_parameters=parameters, movement_name="sakila")
+
+    (spec,) = motif.tasks()
+
+    assert spec.templated == {"vars", "select", "exclude"}

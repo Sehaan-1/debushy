@@ -71,6 +71,8 @@
       "operator": "debussy.orchestrator.airflow.operators.dbt.DebussyDbtRunOperator",
       "task_group": "TransformationMovement.WarehouseTransformationPhrase",
       "templated_fields": {
+        "exclude": null,
+        "select": null,
         "vars": null
       },
       "trigger_rule": "all_success",

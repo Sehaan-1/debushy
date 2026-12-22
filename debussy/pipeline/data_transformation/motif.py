@@ -36,6 +36,6 @@ class DbtRunMotif(MotifBase):
                     "warn_error": parameters.warn_error,
                     "full_refresh": parameters.full_refresh,
                 },
-                templated={"vars"},
+                templated={"vars", "select", "exclude"},
             )
         ]
