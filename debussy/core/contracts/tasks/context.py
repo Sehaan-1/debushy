@@ -126,6 +126,8 @@ class RunContext:
     run_id: str = ""
     #: The pipeline's id (the DAG id on Airflow).
     dag_id: str = ""
+    #: The task's id within the run, set by the executor that runs it.
+    task_id: str = ""
     #: Run parameters, available as ``params`` in templates.
     params: Mapping[str, Any] = field(default_factory=dict)
     #: Return values of the tasks that already ran, by task id.

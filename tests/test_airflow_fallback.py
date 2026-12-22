@@ -6,6 +6,7 @@ import json
 import logging
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -271,3 +272,32 @@ def test_the_fallback_names_the_extra_of_a_missing_client_library(monkeypatch):
     monkeypatch.setattr(operator, "_implementation", lambda: needs_google)
     with pytest.raises(ModuleNotFoundError, match=r'pip install "debussy\[gcp\]"'):
         operator.execute({})
+
+
+def test_the_fallback_gives_the_action_its_run_context(monkeypatch):
+    seen = {}
+
+    def insert_job(run_context=None, **params):
+        seen["run_context"] = run_context
+        return "job-1"
+
+    monkeypatch.setitem(local_registry._actions, "bigquery.insert_job", insert_job)
+    monkeypatch.setenv(USE_PROVIDER_OPERATORS_VARIABLE, "false")
+    operator = _build()
+    operator.render_template_fields({"ds": "2026-01-02"})
+
+    operator.execute(
+        {
+            "task_instance": SimpleNamespace(
+                dag_id="fallback", task_id="Motif.query", run_id="manual__1"
+            ),
+            "logical_date": dt.datetime(2026, 1, 2),
+        }
+    )
+
+    run_context = seen["run_context"]
+    assert (
+        run_context.dag_id,
+        run_context.task_id,
+        run_context.run_id,
+    ) == ("fallback", "Motif.query", "manual__1")

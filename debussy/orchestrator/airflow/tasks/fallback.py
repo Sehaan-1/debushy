@@ -22,9 +22,31 @@ import os
 
 from airflow.sdk import BaseOperator
 
+from debussy.core.contracts.tasks import RunContext
 from debussy.provider import missing_extra
 
 log = logging.getLogger(__name__)
+
+
+def _run_context(context) -> RunContext | None:
+    """The task's ``RunContext`` from an Airflow context, when it has one.
+
+    Without a task instance or a logical date there is no identity to
+    build (the fallback then runs the action as it always did).
+    """
+    task_instance = context.get("task_instance") or context.get("ti")
+    logical_date = context.get("logical_date")
+    if task_instance is None or logical_date is None:
+        return None
+    return RunContext(
+        logical_date=logical_date,
+        data_interval_start=context.get("data_interval_start"),
+        data_interval_end=context.get("data_interval_end"),
+        run_id=context.get("run_id") or getattr(task_instance, "run_id", "") or "",
+        dag_id=getattr(task_instance, "dag_id", "") or "",
+        task_id=getattr(task_instance, "task_id", "") or "",
+    )
+
 
 #: Set to ``false`` to run every cloud action with ``DebussyActionOperator``,
 #: even when the provider operators are installed.
@@ -73,10 +95,17 @@ class DebussyActionOperator(BaseOperator):
         return actions.resolve(self.action)
 
     def execute(self, context):
+        from debussy.orchestrator.local.actions import wants_run_context
+
+        implementation = self._implementation()
         params = {**self.fixed_params, **self.templated_params}
+        if wants_run_context(implementation):
+            run_context = _run_context(context)
+            if run_context is not None:
+                params["run_context"] = run_context
         self.log.info("Running %s with its local implementation", self.action)
         try:
-            return self._implementation()(**params)
+            return implementation(**params)
         except ModuleNotFoundError as error:
             message = missing_extra(error)
             if message is None:

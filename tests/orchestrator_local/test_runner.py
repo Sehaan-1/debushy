@@ -342,3 +342,19 @@ def test_task_states_print_as_their_value():
 
     assert str(TaskState.UPSTREAM_FAILED) == "upstream_failed"
     assert f"{TaskState.SUCCESS}" == "success" == TaskState.SUCCESS
+
+
+def test_a_task_gets_a_run_context_with_its_own_id(build):
+    seen = {}
+
+    def spy(run_context=None):
+        seen["context"] = run_context
+        return "ok"
+
+    plan = build([("A", [TaskSpec(name="spy", action=spy)])])
+
+    run_plan(plan, context(run_id="manual__1"))
+
+    assert seen["context"].run_id == "manual__1"
+    assert seen["context"].dag_id == "pipe"
+    assert seen["context"].task_id == "M.P.A.spy"

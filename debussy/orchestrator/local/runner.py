@@ -3,7 +3,6 @@
 It runs one task after the other, stopping at the first failure.
 """
 
-import inspect
 import json
 import logging
 import time
@@ -16,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from debussy.core.contracts.tasks import ActionRegistry, RunContext
-from debussy.orchestrator.local.actions import actions
+from debussy.orchestrator.local.actions import actions, wants_run_context
 from debussy.orchestrator.local.plan import Plan, PlannedTask
 from debussy.orchestrator.local.validate import Problem, validate_plan
 from debussy.provider import missing_extra
@@ -269,7 +268,7 @@ def _task_context(
     for name, task_id in task.motif_tasks.items():
         if task_id in results:
             scoped[name] = results[task_id]
-    return replace(context, results=scoped)
+    return replace(context, results=scoped, task_id=task.id)
 
 
 def _run_task(
@@ -291,7 +290,7 @@ def _run_task(
         try:
             task_context = _task_context(task, context, results)
             params = spec.render_params(task_context)
-            if _wants_context(implementation):
+            if wants_run_context(implementation):
                 params["run_context"] = task_context
             task_run.result = implementation(**params)
         except Exception as error:  # a task may raise anything
@@ -321,14 +320,6 @@ def _run_task(
         task_run.duration,
     )
     return task_run
-
-
-def _wants_context(implementation) -> bool:
-    """Whether a callable takes a ``run_context`` parameter."""
-    try:
-        return "run_context" in inspect.signature(implementation).parameters
-    except (TypeError, ValueError):  # some builtins have no signature
-        return False
 
 
 def _now() -> datetime:
